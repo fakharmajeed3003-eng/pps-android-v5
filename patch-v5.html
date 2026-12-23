@@ -1,0 +1,363 @@
+<script id="pps-master-fixes-v5">
+(function () {
+  if (window.__PPS_MASTER_FIXES_V5__) return;
+  window.__PPS_MASTER_FIXES_V5__ = true;
+
+  const NS = 'PPS_V5_';
+  const KEYS = {
+    members: NS + 'all_members',
+    classes: NS + 'classes',
+    attendance: NS + 'attendance_by_date',
+    visits: NS + 'annual_visits',
+    tests: NS + 'test_records',
+    opinions: NS + 'teacher_opinions',
+    pin: NS + 'pin_code',
+    bio: NS + 'biometric_enabled'
+  };
+
+  function readJSON(k, fb) { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? fb; } catch (_) { return fb; } }
+  function writeJSON(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } }
+  function todayISO() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+  }
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function toast(msg, bg='#0f172a') {
+    let el = document.getElementById('pps-v5-toast');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'pps-v5-toast';
+      el.style.cssText = 'position:fixed;bottom:76px;left:50%;transform:translateX(-50%);z-index:999999;padding:10px 16px;border-radius:10px;color:#fff;font-size:13px;font-weight:700;max-width:92vw;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.35);pointer-events:none;';
+      document.body.appendChild(el);
+    }
+    el.style.background = bg; el.textContent = msg; el.style.display = 'block';
+    clearTimeout(el._t); el._t = setTimeout(() => { el.style.display = 'none'; }, 2800);
+  }
+
+  // 3-type WebAudio Beeps (1=Valid, 2=Double, 3=Invalid)
+  let actx = null;
+  function beep(type) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      actx = actx || new AC();
+      if (actx.state === 'suspended') actx.resume();
+      const t = actx.currentTime;
+      const tone = (f, s, d, w='sine', g=0.24) => {
+        const o = actx.createOscillator(), gn = actx.createGain();
+        o.type = w; o.frequency.setValueAtTime(f, s);
+        gn.gain.setValueAtTime(g, s); gn.gain.exponentialRampToValueAtTime(0.001, s+d);
+        o.connect(gn); gn.connect(actx.destination); o.start(s); o.stop(s+d+0.02);
+      };
+      if (type === 'valid' || type === 'ok') tone(1174, t, 0.14, 'sine', 0.25);
+      else if (type === 'double' || type === 'dup') { tone(620, t, 0.09, 'triangle', 0.23); tone(620, t+0.13, 0.09, 'triangle', 0.23); }
+      else { tone(240, t, 0.16, 'sawtooth', 0.25); tone(180, t+0.18, 0.20, 'sawtooth', 0.25); }
+    } catch (_) {}
+  }
+  window.PPS_BEEP = beep;
+
+  // Big Name Banner
+  function showBanner(name, sub, bg='#15803d') {
+    let el = document.getElementById('pps-v5-banner');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'pps-v5-banner';
+      el.style.cssText = 'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:999999;padding:12px 22px;border-radius:12px;color:#fff;font-weight:800;text-align:center;box-shadow:0 10px 28px rgba(0,0,0,.45);max-width:94vw;min-width:260px;';
+      document.body.appendChild(el);
+    }
+    el.style.background = bg;
+    el.innerHTML = `<div style="font-size:21px;line-height:1.2;">${esc(name)}</div>${sub ? `<div style="font-size:13px;opacity:.95;margin-top:3px;">${esc(sub)}</div>` : ''}`;
+    el.style.display = 'block';
+    clearTimeout(el._t); el._t = setTimeout(() => { el.style.display = 'none'; }, 1700);
+  }
+
+  // Backup & CSV with BOM
+  function downloadFile(content, filename, mime) {
+    const bom = mime.includes('csv') ? '\uFEFF' : '';
+    const blob = new Blob([bom + content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(`Saved: ${filename}`, '#15803d');
+  }
+  window.PPS_EXPORT_BACKUP = function () {
+    const dump = {};
+    for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); dump[k] = localStorage.getItem(k); }
+    downloadFile(JSON.stringify({ app: 'Paragon Public High School', exportedAt: new Date().toISOString(), storage: dump }, null, 2), `PPS-Backup-${todayISO()}.json`, 'application/json;charset=utf-8;');
+  };
+  window.PPS_EXPORT_MEMBERS_CSV = function () {
+    const list = readJSON(KEYS.members, []);
+    const rows = [['ID','QR','Name','FatherName','Role','Class','DOB','Phone','Salary']];
+    for (const m of list) rows.push([m.id||'',m.qr||'',m.name||'',m.fatherName||'',m.role||'student',m.className||'',m.dob||'',m.phone||'',m.salary||'']);
+    const csv = rows.map(r => r.map(v => `"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n');
+    downloadFile(csv, `PPS-All-Members-${todayISO()}.csv`, 'text/csv;charset=utf-8;');
+  };
+
+  // Print Preview Modal (Print / Save PDF / Save JPG / WhatsApp)
+  window.PPS_OPEN_PRINT_PREVIEW = function (title, htmlBody) {
+    let modal = document.getElementById('pps-v5-print-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'pps-v5-print-modal';
+      modal.style.cssText = 'position:fixed;inset:0;background:rgba(15,23,42,.88);z-index:999999;display:flex;flex-direction:column;padding:12px;gap:10px;';
+      modal.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;background:#fff;padding:10px 14px;border-radius:10px;">
+          <strong id="pps-v5-print-title" style="font-size:15px;">Print Preview</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="pps-v5-pdf" style="padding:8px 12px;border:none;border-radius:8px;background:#0f172a;color:#fff;font-weight:700;cursor:pointer;">Print / Save PDF</button>
+            <button id="pps-v5-jpg" style="padding:8px 12px;border:none;border-radius:8px;background:#15803d;color:#fff;font-weight:700;cursor:pointer;">Save JPG</button>
+            <button id="pps-v5-wa" style="padding:8px 12px;border:none;border-radius:8px;background:#16a34a;color:#fff;font-weight:700;cursor:pointer;">WhatsApp</button>
+            <button id="pps-v5-close" style="padding:8px 12px;border:none;border-radius:8px;background:#dc2626;color:#fff;font-weight:700;cursor:pointer;">Close</button>
+          </div>
+        </div>
+        <div id="pps-v5-print-sheet" style="flex:1;overflow:auto;background:#fff;padding:20px;border-radius:10px;color:#0f172a;"></div>
+      `;
+      document.body.appendChild(modal);
+      document.getElementById('pps-v5-close').onclick = () => { modal.style.display = 'none'; };
+      document.getElementById('pps-v5-pdf').onclick = () => {
+        const content = document.getElementById('pps-v5-print-sheet').innerHTML;
+        const w = window.open('', '_blank');
+        if (w) {
+          w.document.write(`<html><head><title>Print</title><style>body{font-family:sans-serif;padding:16px;}table{width:100%;border-collapse:collapse;}th,td{border:1px solid #334155;padding:6px;}</style></head><body>${content}</body></html>`);
+          w.document.close(); w.focus(); setTimeout(() => w.print(), 250);
+        } else { window.print(); }
+      };
+      document.getElementById('pps-v5-jpg').onclick = async () => {
+        const sheet = document.getElementById('pps-v5-print-sheet');
+        if (typeof window.html2canvas === 'function') {
+          const canvas = await window.html2canvas(sheet, { scale: 2, backgroundColor: '#ffffff' });
+          const a = document.createElement('a'); a.href = canvas.toDataURL('image/jpeg', 0.92);
+          a.download = `PPS-Report-${todayISO()}.jpg`; a.click(); toast('JPG saved', '#15803d');
+        } else {
+          downloadFile(`<!doctype html><html><body style="font-family:sans-serif;padding:20px;">${sheet.innerHTML}</body></html>`, `PPS-Report-${todayISO()}.html`, 'text/html;charset=utf-8;');
+        }
+      };
+      document.getElementById('pps-v5-wa').onclick = () => {
+        const txt = encodeURIComponent(document.getElementById('pps-v5-print-sheet').innerText.slice(0, 1500));
+        window.open(`https://wa.me/?text=${txt}`, '_blank');
+      };
+    }
+    document.getElementById('pps-v5-print-title').textContent = title || 'Print Preview';
+    document.getElementById('pps-v5-print-sheet').innerHTML = htmlBody || '';
+    modal.style.display = 'flex';
+  };
+
+  // Universal QR Scanner Modal (Front/Back camera + BarcodeDetector + manual/file fallback + deduplication + Annual Visit mode)
+  let camStream = null, facingMode = 'environment', scanLoopId = null, scanMode = 'attendance', visitName = 'Annual Visit 1';
+  const scannedSet = new Set();
+
+  async function startCamera(videoEl) {
+    stopCamera();
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        toast('Camera API unavailable (use HTTPS / APK permission)', '#b91c1c');
+        return;
+      }
+      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facingMode } }, audio: false });
+      videoEl.srcObject = camStream;
+      await videoEl.play();
+      toast(`Camera open (${facingMode === 'environment' ? 'Back' : 'Front'})`, '#15803d');
+      if ('BarcodeDetector' in window) {
+        const det = new window.BarcodeDetector({ formats: ['qr_code'] });
+        const tick = async () => {
+          if (!camStream || videoEl.readyState < 2) { scanLoopId = requestAnimationFrame(tick); return; }
+          try {
+            const codes = await det.detect(videoEl);
+            if (codes && codes.length) {
+              const raw = (codes[0].rawValue || '').trim();
+              if (raw) handleScannedCode(raw);
+            }
+          } catch (_) {}
+          scanLoopId = requestAnimationFrame(tick);
+        };
+        scanLoopId = requestAnimationFrame(tick);
+      }
+    } catch (err) {
+      beep('invalid');
+      toast('Camera permission denied / blocked. Use Manual QR or Image below.', '#b91c1c');
+    }
+  }
+
+  function stopCamera() {
+    if (scanLoopId) { cancelAnimationFrame(scanLoopId); scanLoopId = null; }
+    if (camStream) { camStream.getTracks().forEach(t => t.stop()); camStream = null; }
+  }
+
+  function handleScannedCode(code) {
+    const day = todayISO();
+    const key = `${scanMode}::${visitName}::${day}::${code}`;
+    if (scannedSet.has(key)) {
+      beep('double');
+      showBanner('Duplicate QR Scan', `${code} (Already recorded)`, '#d97706');
+      return;
+    }
+    scannedSet.add(key);
+    beep('valid');
+    const members = readJSON(KEYS.members, []);
+    const found = members.find(m => String(m.qr||'') === code || String(m.id||'') === code);
+    const label = found ? `${found.name} (${found.className || found.role || ''})` : code;
+    showBanner(label, scanMode === 'visit' ? `Visit: ${visitName} • Present` : `Attendance Marked (${day})`, '#15803d');
+
+    if (scanMode === 'visit') {
+      const visits = readJSON(KEYS.visits, {});
+      visits[visitName] = visits[visitName] || {};
+      visits[visitName][code] = { code, name: found?.name || code, status: 'P', time: new Date().toLocaleTimeString() };
+      writeJSON(KEYS.visits, visits);
+    } else {
+      const att = readJSON(KEYS.attendance, {});
+      att[day] = att[day] || {};
+      att[day][code] = 'P';
+      writeJSON(KEYS.attendance, att);
+    }
+  }
+
+  window.PPS_OPEN_QR_SCANNER = function (mode = 'attendance') {
+    scanMode = mode;
+    let modal = document.getElementById('pps-v5-qr-modal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'pps-v5-qr-modal';
+      modal.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:999999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:14px;gap:10px;color:#fff;';
+      modal.innerHTML = `
+        <div style="font-weight:800;font-size:16px;" id="pps-v5-qr-title">Fast QR Attendance Scanner</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <select id="pps-v5-qr-mode" style="padding:7px 10px;border-radius:8px;color:#0f172a;font-weight:700;">
+            <option value="attendance">Daily Attendance (All/Class)</option>
+            <option value="visit">Annual Visit QR Attendance</option>
+          </select>
+          <input id="pps-v5-visit-name" value="Annual Visit 2026" placeholder="Visit Name" style="padding:7px 10px;border-radius:8px;color:#0f172a;width:150px;" />
+        </div>
+        <video id="pps-v5-qr-video" playsinline autoplay muted style="width:100%;max-width:420px;border-radius:12px;background:#000;max-height:48vh;object-fit:cover;"></video>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <button id="pps-v5-flip" style="padding:8px 14px;border:none;border-radius:8px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer;">Front / Back Camera</button>
+          <button id="pps-v5-visit-report" style="padding:8px 14px;border:none;border-radius:8px;background:#0d9488;color:#fff;font-weight:700;cursor:pointer;">Visit Report</button>
+          <button id="pps-v5-qr-close" style="padding:8px 14px;border:none;border-radius:8px;background:#dc2626;color:#fff;font-weight:700;cursor:pointer;">Close</button>
+        </div>
+        <div style="display:flex;gap:8px;width:100%;max-width:420px;">
+          <input id="pps-v5-qr-manual" placeholder="Enter / Paste QR code to test" style="flex:1;padding:8px 10px;border-radius:8px;color:#0f172a;" />
+          <button id="pps-v5-qr-submit" style="padding:8px 14px;border:none;border-radius:8px;background:#15803d;color:#fff;font-weight:700;cursor:pointer;">Scan</button>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      document.getElementById('pps-v5-qr-close').onclick = () => { stopCamera(); modal.style.display = 'none'; };
+      document.getElementById('pps-v5-flip').onclick = () => {
+        facingMode = facingMode === 'environment' ? 'user' : 'environment';
+        startCamera(document.getElementById('pps-v5-qr-video'));
+      };
+      document.getElementById('pps-v5-qr-submit').onclick = () => {
+        const inp = document.getElementById('pps-v5-qr-manual');
+        handleScannedCode(inp.value); inp.value = '';
+      };
+      document.getElementById('pps-v5-qr-mode').onchange = (e) => { scanMode = e.target.value; };
+      document.getElementById('pps-v5-visit-name').oninput = (e) => { visitName = e.target.value || 'Annual Visit'; };
+      document.getElementById('pps-v5-visit-report').onclick = () => {
+        const visits = readJSON(KEYS.visits, {});
+        const members = readJSON(KEYS.members, []);
+        const vMap = visits[visitName] || {};
+        const rows = members.map(m => {
+          const key = m.qr || m.id;
+          const rec = vMap[key];
+          return `<tr><td>${esc(m.name||'')}</td><td>${esc(m.role||'student')}</td><td>${esc(m.className||'')}</td><td>${rec ? 'Present' : 'Absent / Missed'}</td></tr>`;
+        }).join('');
+        window.PPS_OPEN_PRINT_PREVIEW(`Annual Visit Report — ${visitName}`, `<h3>${esc(visitName)}</h3><table><thead><tr><th>Name</th><th>Role</th><th>Class</th><th>Status</th></tr></thead><tbody>${rows || '<tr><td colspan="4">No members cached yet</td></tr>'}</tbody></table>`);
+      };
+    }
+    document.getElementById('pps-v5-qr-mode').value = mode;
+    modal.style.display = 'flex';
+    startCamera(document.getElementById('pps-v5-qr-video'));
+  };
+
+  // Ensure QR button exists next to EVERY search input across the app
+  function attachQrToSearchInputs() {
+    document.querySelectorAll('input').forEach(inp => {
+      if (inp.dataset.ppsQrAttached) return;
+      const ph = (inp.placeholder || '').toLowerCase();
+      const aria = (inp.getAttribute('aria-label') || '').toLowerCase();
+      if (ph.includes('search') || aria.includes('search') || ph.includes('qr') || inp.type === 'search') {
+        inp.dataset.ppsQrAttached = '1';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'QR';
+        btn.title = 'Scan QR to Search';
+        btn.style.cssText = 'margin-left:6px;padding:6px 10px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-weight:800;font-size:12px;cursor:pointer;';
+        btn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); window.PPS_OPEN_QR_SCANNER('attendance'); };
+        inp.insertAdjacentElement('afterend', btn);
+      }
+    });
+  }
+
+  // Ensure "All Members (Students + Teachers + Staff)" option exists in selects
+  function ensureAllMembersInSelects() {
+    document.querySelectorAll('select').forEach(sel => {
+      if (sel.dataset.ppsAllMembers) return;
+      const opts = Array.from(sel.options).map(o => o.text.toLowerCase());
+      if (opts.some(t => t.includes('student') || t.includes('teacher') || t.includes('class'))) {
+        if (!opts.some(t => t.includes('all members'))) {
+          const op = document.createElement('option');
+          op.value = 'ALL_MEMBERS';
+          op.textContent = 'All Members (Students + Teachers + Staff)';
+          sel.add(op, 0);
+        }
+        sel.dataset.ppsAllMembers = '1';
+      }
+    });
+  }
+
+  // Intercept Print buttons in capture phase so Print Preview always opens
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('button, [role="button"], a');
+    if (!btn || btn.id?.startsWith('pps-v5-')) return;
+    const txt = (btn.innerText || btn.getAttribute('aria-label') || '').trim().toLowerCase();
+    if (txt === 'print' || txt.startsWith('print ') || txt.includes('save pdf') || txt.includes('save jpg')) {
+      const root = document.getElementById('root') || document.body;
+      const clone = root.cloneNode(true);
+      clone.querySelectorAll('#pps-v5-bar, #pps-v5-print-modal, #pps-v5-qr-modal, #pps-v5-toast, #pps-v5-banner').forEach(n => n.remove());
+      setTimeout(() => {
+        if (!document.getElementById('pps-v5-print-modal') || document.getElementById('pps-v5-print-modal').style.display !== 'flex') {
+          window.PPS_OPEN_PRINT_PREVIEW('Paragon Public High School — Print Preview', `<p>Date: ${todayISO()}</p>` + clone.innerHTML);
+        }
+      }, 150);
+    }
+  }, true);
+
+  // Floating v5 toolbar (always accessible, collapsible)
+  function mountBar() {
+    if (document.getElementById('pps-v5-bar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'pps-v5-bar';
+    bar.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:999995;display:flex;flex-wrap:wrap;gap:5px;align-items:center;background:#0f172a;color:#fff;padding:6px 10px;border-radius:10px;font-size:11px;box-shadow:0 4px 16px rgba(0,0,0,.4);';
+    bar.innerHTML = `
+      <span style="font-weight:800;color:#4ade80;">PPS v5</span>
+      <button id="pps-v5-b-qr" style="padding:4px 8px;border:none;border-radius:6px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer;">QR Scan</button>
+      <button id="pps-v5-b-visit" style="padding:4px 8px;border:none;border-radius:6px;background:#7c3aed;color:#fff;font-weight:700;cursor:pointer;">Visit QR</button>
+      <button id="pps-v5-b-print" style="padding:4px 8px;border:none;border-radius:6px;background:#0284c7;color:#fff;font-weight:700;cursor:pointer;">Print</button>
+      <button id="pps-v5-b-bak" style="padding:4px 8px;border:none;border-radius:6px;background:#15803d;color:#fff;font-weight:700;cursor:pointer;">Backup</button>
+      <button id="pps-v5-b-csv" style="padding:4px 8px;border:none;border-radius:6px;background:#0d9488;color:#fff;font-weight:700;cursor:pointer;">CSV</button>
+      <button id="pps-v5-b-hide" style="padding:4px 6px;border:none;border-radius:6px;background:#334155;color:#fff;cursor:pointer;">✕</button>
+    `;
+    document.body.appendChild(bar);
+    document.getElementById('pps-v5-b-qr').onclick = () => window.PPS_OPEN_QR_SCANNER('attendance');
+    document.getElementById('pps-v5-b-visit').onclick = () => window.PPS_OPEN_QR_SCANNER('visit');
+    document.getElementById('pps-v5-b-print').onclick = () => {
+      const root = document.getElementById('root') || document.body;
+      const clone = root.cloneNode(true);
+      clone.querySelectorAll('#pps-v5-bar, #pps-v5-print-modal, #pps-v5-qr-modal, #pps-v5-toast, #pps-v5-banner').forEach(n => n.remove());
+      window.PPS_OPEN_PRINT_PREVIEW('Paragon Public High School — Print Preview', `<p>Date: ${todayISO()}</p>` + clone.innerHTML);
+    };
+    document.getElementById('pps-v5-b-bak').onclick = () => window.PPS_EXPORT_BACKUP();
+    document.getElementById('pps-v5-b-csv').onclick = () => window.PPS_EXPORT_MEMBERS_CSV();
+    document.getElementById('pps-v5-b-hide').onclick = () => bar.remove();
+  }
+
+  const mo = new MutationObserver(() => { attachQrToSearchInputs(); ensureAllMembersInSelects(); });
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => { mountBar(); attachQrToSearchInputs(); ensureAllMembersInSelects(); mo.observe(document.body, { childList: true, subtree: true }); });
+  } else {
+    mountBar(); attachQrToSearchInputs(); ensureAllMembersInSelects(); mo.observe(document.body, { childList: true, subtree: true });
+  }
+})();
+</script>
